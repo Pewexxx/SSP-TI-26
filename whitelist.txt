@@ -1,0 +1,6 @@
+# Whitelist - domeny dozwolone
+example.com
+wikipedia.org
+github.com
+iana.org
+cloudflare.com
