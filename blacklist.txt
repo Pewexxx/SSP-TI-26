@@ -1,0 +1,5 @@
+# Blacklist - domeny do blokowania (obecnie blokowanie wylaczone)
+example.org
+example.net
+neverssl.com
+httpbin.org

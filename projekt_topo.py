@@ -31,6 +31,17 @@ GW_IP = '10.0.0.254'
 UPSTREAM_DNS = ['8.8.8.8', '1.1.1.1']
 RESOLV = '/etc/resolv.conf'
 
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+GENERATOR_SCRIPT = os.path.join(BASE_DIR, 'dns_generator.sh')
+GENERATOR_LOG = '/tmp/dns-generator-h1.log'
+GENERATOR_PID = '/tmp/dns-generator-h1.pid'
+WHITELIST_FILE = os.path.join(BASE_DIR, 'whitelist.txt')
+BLACKLIST_FILE = os.path.join(BASE_DIR, 'blacklist.txt')
+
+# Przygotowanie pod przyszle blokowanie na podstawie whitelisty/blacklisty
+# (na razie wylaczone - caly ruch DNS przechodzi normalnie)
+BLOCKING_ENABLED = False
+
 
 class DnsProtectorTopo(Topo):
 
@@ -62,6 +73,37 @@ def stop_dns(h3):
     h3.cmd('kill $(cat /tmp/dnsmasq-h3.pid) 2>/dev/null')
 
 
+def start_dns_generator(h1):
+    "Uruchamia w tle skrypt generujacy zapytania DNS (wget) na hoscie h1."
+    if not os.path.isfile(GENERATOR_SCRIPT):
+        info('* UWAGA: Brak skryptu generatora: %s\n' % GENERATOR_SCRIPT)
+        return
+    h1.cmd(
+        'BLOCKING_ENABLED=%d WHITELIST_FILE="%s" BLACKLIST_FILE="%s" '
+        'bash "%s" > "%s" 2>&1 & echo $! > "%s"'
+        % (
+            1 if BLOCKING_ENABLED else 0,
+            WHITELIST_FILE,
+            BLACKLIST_FILE,
+            GENERATOR_SCRIPT,
+            GENERATOR_LOG,
+            GENERATOR_PID,
+        )
+    )
+
+
+def stop_dns_generator(h1):
+    "Zatrzymuje skrypt generatora DNS na hoscie h1."
+    h1.cmd(
+        'if [ -f "%s" ]; then '
+        'pid=$(cat "%s" 2>/dev/null); '
+        'pkill -TERM -P "$pid" 2>/dev/null; '
+        'kill "$pid" 2>/dev/null; '
+        'rm -f "%s"; '
+        'fi' % (GENERATOR_PID, GENERATOR_PID, GENERATOR_PID)
+    )
+
+
 def run(ctrl_ip, ctrl_port):
     net = Mininet(topo=DnsProtectorTopo(),
                   switch=OVSSwitch,
@@ -81,22 +123,32 @@ def run(ctrl_ip, ctrl_port):
         resolv_backup = f.read()
 
     net.start()
+    h1 = net.get('h1')
     h3 = net.get('h3')
     start_dns(h3)
 
     try:
-	os.system('resolvconf --disable-updates')
+        os.system('resolvconf --disable-updates')
         with open(RESOLV, 'w') as f:
             f.write('nameserver %s\n' % DNS_IP)
 
+        start_dns_generator(h1)
+
         info('* Kontroler: %s:%d\n' % (ctrl_ip, ctrl_port))
         info('* DNS: %s (log: /tmp/dnsmasq-h3.log)\n' % DNS_IP)
-        info('* Demo:  h1 dig example.com   |   h1 wget -O - http://example.com\n')
+        info('* Generator DNS (wget) na h1 (log: %s)\n' % GENERATOR_LOG)
+        info('* Tryb blokowania: %s (whitelista: %s, blacklista: %s)\n' % (
+            'WLACZONY' if BLOCKING_ENABLED else 'WYLACZONY',
+            os.path.basename(WHITELIST_FILE),
+            os.path.basename(BLACKLIST_FILE),
+        ))
+        info('* Demo:  h1 dig example.com   |   h1 tail -n 20 %s\n' % GENERATOR_LOG)
         CLI(net)
     finally:
+        stop_dns_generator(h1)
         with open(RESOLV, 'w') as f:
             f.write(resolv_backup)
-	os.system('resolvconf --enable-updates')
+        os.system('resolvconf --enable-updates')
         stop_dns(h3)
         net.stop()
 
